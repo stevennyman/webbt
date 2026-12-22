@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-PRODUCT_VERSION="0.6.0"
+PRODUCT_VERSION="0.7.0"
 echo "=== WebBT Server for Firefox Installer (v$PRODUCT_VERSION) ==="
 echo ""
 

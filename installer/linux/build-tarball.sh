@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$SCRIPT_DIR/build"
-PRODUCT_VERSION="0.6.0"
+PRODUCT_VERSION="0.7.0"
 OUTPUT_TARBALL="$BUILD_DIR/WebBT-Server-for-Firefox-$PRODUCT_VERSION-linux.tar.gz"
 
 X86_64_BINARY="${LINUX_X86_64_BINARY:-$REPO_ROOT/rust_server/target/x86_64-unknown-linux-gnu/release/BLEServer}"
