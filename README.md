@@ -6,26 +6,37 @@
 
 This extension enables Web Bluetooth in Firefox on Windows, macOS, and Linux (experimental). See [Credits](#credits) for details about the history of this repository including the origin of this fork.
 
-## System Requirements
-
-* Firefox 128 or newer
-* One of the following operating systems:
-    * Windows 10 Creators Update (version 1703 / build 15063) or newer
-        * All features generally supported. Reading `txPower` on Windows requires Windows 10 version 2004 (build 19041) or newer.
-    * macOS 10.15+
-        * Most features generally supported, though the macOS system has some limitations including reduced support for reading descriptors, no access to extended characteristic properties, no `appearance` property on advertisements, cannot subscribe to ANCS/AMS, etc.
-    * Linux (experimental)
-        * All features generally supported; support is considered experimental because of `bluez` reliability issues with connecting to devices.
-
 ## Installation
 
 1. Install [the WebBT Firefox extension](https://addons.mozilla.org/firefox/addon/webbt/)
 2. Run the provided [WebBT Server installer](https://github.com/stevennyman/webbt/releases/latest) for your platform.
 
 > [!IMPORTANT]
-> Releases are currently un-signed, which means you will receive additional security warnings when running the WebBT Server installer on Windows and macOS. On macOS, you will need to follow [additional instructions from Apple](https://support.apple.com/guide/mac-help/open-an-app-by-overriding-security-settings-mh40617/mac) in order to run the installer. For your security, always make sure you have downloaded WebBT Server from [the Releases section of this repository](https://github.com/stevennyman/webbt/releases/).
+> Releases are currently un-signed, which means you will receive additional security warnings when running the WebBT Server installer on Windows and macOS. On macOS, you will need to follow [additional instructions from Apple](https://support.apple.com/guide/mac-help/open-an-app-by-overriding-security-settings-mh40617/mac) in order to run the installer. For your security, always make sure you have downloaded WebBT Server from a trustworthy source, such as [the Releases section of this repository](https://github.com/stevennyman/webbt/releases/).
+
+> [!TIP]
+> Community members have created packages that make WebBT and WebBT Server easier to install on certain platforms. These packages may sometimes be out-of-date. Although I don't directly maintain or take responsibility for community-created packages, I am aware of the following packages:
+> * AUR (Arch Linux and derived distributions): [firefox-extension-webbt](https://aur.archlinux.org/packages/firefox-extension-webbt) and [webbt-server-bin](https://aur.archlinux.org/packages/webbt-server-bin)
+> * Nix: [webbt_firefox_nix_server](https://github.com/n30f0x/webbt_firefox_nix_server)
 
 That's it! Enjoy Web Bluetooth in Firefox :-)
+
+## Getting Started
+
+Once the WebBT extension and WebBT Server are installed, visit a website that uses the standard Web Bluetooth API. A Bluetooth device picker dialog will appear when that site requests access to a Bluetooth device. You can also try [one of these sample webpages](https://googlechrome.github.io/samples/web-bluetooth/index.html).
+
+## System Requirements
+
+Most modern systems will meet these requirements.
+
+* Firefox 128 or newer
+* One of the following operating systems:
+    * Windows 10 Creators Update (version 1703 / build 15063) or newer
+        * All features generally supported. Reading `txPower` on Windows requires Windows 10 version 2004 (build 19041) or newer.
+    * macOS 10.15+
+        * Most features generally supported. However, the macOS system has some limitations including reduced support for reading descriptors, no direct access to extended characteristic properties, no `appearance` property on advertisements, cannot subscribe to ANCS/AMS, etc.
+    * Linux (experimental)
+        * All features generally supported; support is considered experimental because of `bluez` reliability issues with connecting to devices.
 
 ## Troubleshooting
 
@@ -52,6 +63,10 @@ That's it! Enjoy Web Bluetooth in Firefox :-)
 1. Run the `winver` program to verify that you have Windows 10 Creators Update or later. It should display: "Version 1703 (OS Build 15063.413)" or higher. Or use macOS 10.15+ or Linux.
    
 </details>
+
+## Support
+
+Support is available on the [Discussions](https://github.com/stevennyman/webbt/discussions) page of this GitHub repository, and bug reports can be filed in the [Issues](https://github.com/stevennyman/webbt/issues) section of this GitHub repository.
 
 ## Uninstallation
 
