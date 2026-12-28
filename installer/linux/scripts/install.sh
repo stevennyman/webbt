@@ -95,7 +95,7 @@ fi
 # Prerequisite: BlueZ
 # ---------------------------------------------------------------------------
 BLUETOOTHD_PATH=""
-for candidate in /usr/sbin/bluetoothd /usr/bin/bluetoothd; do
+for candidate in /usr/sbin/bluetoothd /usr/bin/bluetoothd /usr/libexec/bluetooth/bluetoothd; do
   if [[ -x "$candidate" ]]; then
     BLUETOOTHD_PATH="$candidate"
     break
