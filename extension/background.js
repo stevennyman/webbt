@@ -1,4 +1,4 @@
-const SUPPORTED_HOST_API_VERSIONS = [1, 2];
+const SUPPORTED_HOST_API_VERSIONS = [1, 2, 3];
 
 let debugPrints = false;
 
@@ -18,6 +18,8 @@ let infoTabId = null;
 
 let nativeResolve = null;
 let nativeReady = null;
+
+let nativeFatalErrorMessage = "(no fatal error reported)";
 
 let pairingPorts = {};
 
@@ -78,7 +80,6 @@ browser.runtime.onInstalled.addListener((details) => {
     }
 });
 
-
 async function nativeRequest(cmd, params, port) {
     return new Promise(async (resolve, reject) => {
         const currentRequestId = requestId++;
@@ -96,13 +97,19 @@ async function nativeRequest(cmd, params, port) {
         }
         const hostPort = nativePort;
         if (!hostPort) {
+            for (const reqId in requests) {
+                commandPorts[reqId].postMessage({displayError: {message: nativeFatalErrorMessage}});
+            }
             delete requests[currentRequestId];
             delete commandPorts[currentRequestId];
-            reject('WebBT native host is not connected');
+            reject('WebBT Server native host is not connected. Latest fatal error reason: '+nativeFatalErrorMessage);
             return;
         }
         try {
             hostPort.postMessage(msg);
+            for (const reqId in requests) {
+                commandPorts[reqId].postMessage({displayError: {message: null, alert: false}});
+            }
         } catch (e) {
             if (debugPrints) {
                 console.log(e);
@@ -110,13 +117,7 @@ async function nativeRequest(cmd, params, port) {
             nativeResolve();
             delete requests[currentRequestId];
             delete commandPorts[currentRequestId];
-            if (hostPort.error && hostPort.error.message.startsWith('No such native application ')) {
-                await openOrFocusInfoTab();
-                port.postMessage({ _type: 'hideDeviceChooser' });
-                reject('WebBT Server not installed. https://github.com/stevennyman/webbt/releases/latest');
-            } else {
-                reject(e);
-            }
+            reject(e);
         }
     });
 }
@@ -128,23 +129,31 @@ function nativePortOnMessage(msg) {
     if (msg._type === 'Start' && 'apiVersion' in msg) {
         serverApiVersion = msg.apiVersion;
     }
+
+    // added in API v3
+    if (msg._type === 'Error_Fatal') {
+        for (const reqId in requests) {
+            commandPorts[reqId].postMessage({
+                displayError: {message: msg.message, alert: true},
+            });
+        }
+        nativeFatalErrorMessage = msg.message;
+        nativePort.disconnect();
+        nativePortOnDisconnect(nativePort);
+    }
+
     nativeResolve();
     if (debugPrints && msg._type != 'scanResult') {
         console.log('Received native message:', msg);
     }
     if (msg._type === 'Start') {
         if (!SUPPORTED_HOST_API_VERSIONS.includes(msg.apiVersion)) {
+            nativeFatalErrorMessage = 'Unsupported WebBT Server version. Extension or server update required. https://github.com/stevennyman/webbt/releases/latest';
             nativePort.disconnect();
-            for (const reqId in requests) {
-                delete commandPorts[reqId];
-                const { reject, resolve } = requests[reqId];
-                reject('Unsupported WebBT Server version. Extension or server update required. https://github.com/stevennyman/webbt/releases/latest');
-                delete requests[reqId];
-            }
-            requests = {};
-            commandPorts = {};
+            nativePortOnDisconnect(nativePort);
             console.log('Unsupported WebBT Server version. Extension or server update required. https://github.com/stevennyman/webbt/releases/latest');
             openOrFocusInfoTab();
+
         } else {
             if (WEBBT_FIRSTPARTY_SERVERS.includes(msg.serverName) &&
             WEBBT_SERVER_UPDATES.recommended.upgrade_versions.includes(msg.serverVersion)) {
@@ -310,7 +319,15 @@ function nativePortOnDisconnect(port) {
         return;
     }
 
+    if (nativePort.error && nativePort.error.message.startsWith('No such native application ')) {
+        nativeFatalErrorMessage = 'WebBT Server not installed. https://github.com/stevennyman/webbt/releases/latest';
+        openOrFocusInfoTab();
+    }
+
     for (const reqId in requests) {
+        commandPorts[reqId].postMessage({
+            displayError: {message: nativeFatalErrorMessage},
+        });
         requests[reqId].reject(port.error?.message || 'WebBT native host disconnected');
         delete commandPorts[reqId];
     }
@@ -1256,6 +1273,17 @@ const exportedMethods = {
     openOptions,
 };
 
+function nativeInit() {
+    if (nativePort === null) {
+        nativeReady = new Promise((resolve) => {
+            nativeResolve = resolve;
+        });
+        nativePort = chrome.runtime.connectNative('webbt.server');
+        nativePort.onDisconnect.addListener(nativePortOnDisconnect);
+        nativePort.onMessage.addListener(nativePortOnMessage);
+    }
+}
+
 chrome.runtime.onConnect.addListener((port) => {
     portsObjects.set(port, {
         scanCount: 0,
@@ -1270,15 +1298,7 @@ chrome.runtime.onConnect.addListener((port) => {
     if (port.sender.url != browser.runtime.getURL('options.html')) {
         activePorts++;
 
-        if (nativePort === null) {
-            nativeReady = new Promise((resolve) => {
-                nativeResolve = resolve;
-            });
-            nativePort = chrome.runtime.connectNative('webbt.server');
-            nativePort.onDisconnect.addListener(nativePortOnDisconnect);
-            nativePort.onMessage.addListener(nativePortOnMessage);
-        }
-
+        nativeInit();
 
         nativeRequest('ping', {}, port).then(() => {
             console.log('Connected to server');
@@ -1313,7 +1333,7 @@ chrome.runtime.onConnect.addListener((port) => {
             activePorts--;
             if (!activePorts && nativePort) {
                 nativePort.disconnect();
-                nativePort = null;
+                nativePortOnDisconnect(nativePort);
             }
         }
 
@@ -1331,6 +1351,7 @@ chrome.runtime.onConnect.addListener((port) => {
         if (!(request.args instanceof Array)) {
             sendResponse({ error: '`args` must be an array' });
         }
+        nativeInit();
         const fn = exportedMethods[request.command];
         if (fn) {
             fn(port, ...request.args)

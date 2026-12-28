@@ -3,6 +3,7 @@ var port = null;
 let chooserUI = null;
 
 let recommendedUpdateShown = false;
+let fatalErrorShown = false;
 let optionalUpdateShown = false;
 
 function disconnectport() {
@@ -29,6 +30,27 @@ function portMsg(message) {
             chooserUI.hide();
         }
         // do not return here
+    }
+
+    if ('displayError' in message) {
+        if (message.displayError.alert) {
+            alert(message.displayError.message);
+        }
+    }
+
+    if ('displayError' in message && message.displayError.message) {
+        if (chooserUI) {
+            chooserUI.showFatalError(message.displayError.message);
+        }
+        if (!fatalErrorShown) {
+            console.log("WebBT "+message.displayError.message);
+            fatalErrorShown = true;
+        }
+    } else if ('displayError' in message && message.displayError.message === null) {
+        if (chooserUI) {
+            chooserUI.hideFatalError();
+        }
+        fatalErrorShown = false;
     }
 
     if ('currentRecommendedUpdateContents' in message && message.currentRecommendedUpdateContents) {
@@ -319,7 +341,7 @@ class DeviceChooserUI {
                     padding: 4px 12px;
                 }
 
-                #recommendedUpdate {
+                #recommendedUpdate, #fatalError {
                     background: #f0d759;
                     margin-bottom: 6px;
                 }
@@ -374,8 +396,11 @@ class DeviceChooserUI {
                 <span id="hostname"> </span> wants to pair
                 <div id="device-list">
                 </div>
+                <div id="fatalError" hidden>
+                    <span id="fatalErrorText"></span><br /><span>Cancel and re-open any pairing dialogs once you have resolved this error.</span><br /><a href="https://github.com/stevennyman/webbt/releases" target="_blank">Download Latest WebBT Server</a>
+                </div>
                 <div id="recommendedUpdate" hidden>
-                    <span id="recommendedUpdateText"></span><br /><a href="https://github.com/stevennyman/webbt/releases" target="_blank">Download Now</a>
+                    <span id="recommendedUpdateText"></span><br /><a href="https://github.com/stevennyman/webbt/releases" target="_blank">Download Latest WebBT Server</a>
                 </div>
                 <div id="optionalUpdate" hidden>
                     <span id="optionalUpdateText"></span><br /><a href="https://github.com/stevennyman/webbt/releases" target="_blank">Download Now</a>
@@ -475,6 +500,9 @@ class DeviceChooserUI {
         this.recommendedUpdate = shadowRoot.getElementById('recommendedUpdate');
         this.recommendedUpdateText = shadowRoot.getElementById('recommendedUpdateText');
 
+        this.fatalError = shadowRoot.getElementById('fatalError');
+        this.fatalErrorText = shadowRoot.getElementById('fatalErrorText');
+
         this.optionalUpdate = shadowRoot.getElementById('optionalUpdate');
         this.optionalUpdateText = shadowRoot.getElementById('optionalUpdateText');
 
@@ -558,6 +586,12 @@ class DeviceChooserUI {
         this.maybeRemoveContainer();
     }
 
+    showFatalError(errorText) {
+        // replace hides duplicate download link
+        this.fatalErrorText.innerText = errorText.replace(' https://github.com/stevennyman/webbt/releases/latest', '');
+        this.fatalError.removeAttribute('hidden');
+    }
+
     showRecommendedUpdate(updateText) {
         this.recommendedUpdateText.innerText = updateText;
         this.recommendedUpdate.removeAttribute('hidden');
@@ -566,6 +600,10 @@ class DeviceChooserUI {
     showOptionalUpdate(updateText) {
         this.optionalUpdateText.innerText = updateText;
         this.optionalUpdate.removeAttribute('hidden');
+    }
+
+    hideFatalError() {
+        this.fatalError.hidden = true;
     }
 
     hideRecommendedUpdate() {

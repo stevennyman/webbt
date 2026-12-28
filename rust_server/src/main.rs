@@ -18,7 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
 use uuid::Uuid;
 use webextension_native_messaging::{read_message, write_message};
 
-const API_VERSION: i32 = 2;
+const API_VERSION: i32 = 3;
 
 fn scan_users() -> &'static AsyncMutex<usize> {
     static SCAN_USERS: OnceLock<AsyncMutex<usize>> = OnceLock::new();
@@ -845,12 +845,32 @@ fn start_message_reader()
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    eprintln!("WebBT Server version {}", env!("CARGO_PKG_VERSION"));
+    eprintln!();
+    eprintln!("Note: WebBT Server is normally launched automatically by your browser. Users should not run it manually as only one instance of WebBT Server can run at a time and this instance could prevent your browser from starting and communicating with WebBT Server.");
+    eprintln!();
+    eprintln!();
     let instance = SingleInstance::new("BLEServer")
         .context("Could not initialize the WebBT Server instance lock")?;
     if !instance.is_single() {
-        return Err(anyhow::anyhow!(
-            "Only one instance of WebBT Server is allowed at a time."
-        ));
+        eprintln!();
+        eprintln!(
+            "WebBT Server native host: Refusing to start. Only one instance of WebBT Server is allowed at a time. Your browser may have already started WebBT Server."
+        );
+        eprintln!("Only one browser/profile can use WebBT Server at a time.");
+        eprintln!();
+        eprintln!();
+
+        let msg = json!({"_type": "Error_Fatal", "apiVersion": API_VERSION, "serverName": "rust-server", "serverVersion": env!("CARGO_PKG_VERSION"), "message":
+        "WebBT Server native host: Refusing to start. Only one instance of WebBT Server is allowed at a time. Your browser may have already started WebBT Server. Only one browser/profile can use WebBT Server at a time."});
+
+        let _ = write_message(&msg);
+
+        eprintln!();
+        eprintln!();
+        eprintln!("Press Control + C to exit");
+
+        std::future::pending::<()>().await;
     }
 
     // tokio::time::sleep(std::time::Duration::from_secs(5)).await;

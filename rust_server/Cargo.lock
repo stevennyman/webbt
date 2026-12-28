@@ -86,7 +86,7 @@ dependencies = [
 [[package]]
 name = "btleplug"
 version = "0.13.7"
-source = "git+https://github.com/stevennyman/btleplug?branch=webbt#b137b235b62a3af38e3d9296903167a9b9de6b6e"
+source = "git+https://github.com/stevennyman/btleplug?branch=webbt#dd615c57a030243c96ba6680a83ad98c45e59970"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
