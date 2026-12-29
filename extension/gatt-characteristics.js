@@ -127,6 +127,7 @@ const STANDARD_GATT_CHARACTERISTICS = {
     cooking_zone_desired_cooking_conditions: 0x2C2A,
     cooking_zone_preceived_power: 0x2C2F,
     cookware_description: 0x2C25,
+    cookware_device_id: 0x2C42,
     cookware_sensor_aggregate: 0x2C2D,
     cookware_sensor_data: 0x2C2C,
     coordinated_set_name: 0x2C1A,
