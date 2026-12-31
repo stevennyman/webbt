@@ -98,7 +98,9 @@ async function nativeRequest(cmd, params, port) {
         const hostPort = nativePort;
         if (!hostPort) {
             for (const reqId in requests) {
-                commandPorts[reqId].postMessage({displayError: {message: nativeFatalErrorMessage}});
+                try {
+                    commandPorts[reqId].postMessage({displayError: {message: nativeFatalErrorMessage}});
+                } catch {}
             }
             delete requests[currentRequestId];
             delete commandPorts[currentRequestId];
@@ -108,7 +110,9 @@ async function nativeRequest(cmd, params, port) {
         try {
             hostPort.postMessage(msg);
             for (const reqId in requests) {
-                commandPorts[reqId].postMessage({displayError: {message: null, alert: false}});
+                try {
+                    commandPorts[reqId].postMessage({displayError: {message: null, alert: false}});
+                } catch {}
             }
         } catch (e) {
             if (debugPrints) {
@@ -117,6 +121,7 @@ async function nativeRequest(cmd, params, port) {
             nativeResolve();
             delete requests[currentRequestId];
             delete commandPorts[currentRequestId];
+            nativePortOnDisconnect(hostPort);
             reject(e);
         }
     });
@@ -133,9 +138,11 @@ function nativePortOnMessage(msg) {
     // added in API v3
     if (msg._type === 'Error_Fatal') {
         for (const reqId in requests) {
-            commandPorts[reqId].postMessage({
-                displayError: {message: msg.message, alert: true},
-            });
+            try {
+                commandPorts[reqId].postMessage({
+                    displayError: {message: msg.message, alert: true},
+                });
+            } catch {}
         }
         nativeFatalErrorMessage = msg.message;
         nativePort.disconnect();
@@ -159,14 +166,18 @@ function nativePortOnMessage(msg) {
             WEBBT_SERVER_UPDATES.recommended.upgrade_versions.includes(msg.serverVersion)) {
                 currentRecommendedUpdateContents = { _type: 'recommendedUpdate', message: WEBBT_SERVER_UPDATES.recommended.upgrade_message, consoleMessage: WEBBT_SERVER_UPDATES.recommended.upgrade_message + ' https://github.com/stevennyman/webbt/releases/latest' };
                 for (const reqId in requests) {
-                    commandPorts[reqId].postMessage({
-                        currentRecommendedUpdateContents: currentRecommendedUpdateContents,
-                    });
+                    try {
+                        commandPorts[reqId].postMessage({
+                            currentRecommendedUpdateContents: currentRecommendedUpdateContents,
+                        });
+                    } catch {}
                 }
             } else {
                 currentRecommendedUpdateContents = null;
                 for (const reqId in requests) {
-                    commandPorts[reqId].postMessage({ currentRecommendedUpdateContents: null });
+                    try {
+                        commandPorts[reqId].postMessage({ currentRecommendedUpdateContents: null });
+                    } catch {}
                 }
             }
 
@@ -174,14 +185,18 @@ function nativePortOnMessage(msg) {
             WEBBT_SERVER_UPDATES.optional.upgrade_versions.includes(msg.serverVersion)) {
                 currentOptionalUpdateContents = { _type: 'optionalUpdate', message: WEBBT_SERVER_UPDATES.optional.upgrade_message, consoleMessage: WEBBT_SERVER_UPDATES.optional.upgrade_message + ' https://github.com/stevennyman/webbt/releases/latest' };
                 for (const reqId in requests) {
-                    commandPorts[reqId].postMessage({
-                        currentOptionalUpdateContents: currentOptionalUpdateContents,
-                    });
+                    try {
+                        commandPorts[reqId].postMessage({
+                            currentOptionalUpdateContents: currentOptionalUpdateContents,
+                        });
+                    } catch {}
                 }
             } else {
                 currentOptionalUpdateContents = null;
                 for (const reqId in requests) {
-                    commandPorts[reqId].postMessage({ currentOptionalUpdateContents: null });
+                    try {
+                        commandPorts[reqId].postMessage({ currentOptionalUpdateContents: null });
+                    } catch {}
                 }
             }
         }
@@ -325,9 +340,11 @@ function nativePortOnDisconnect(port) {
     }
 
     for (const reqId in requests) {
-        commandPorts[reqId].postMessage({
-            displayError: {message: nativeFatalErrorMessage},
-        });
+        try {
+            commandPorts[reqId].postMessage({
+                displayError: {message: nativeFatalErrorMessage},
+            });
+        } catch {}
         requests[reqId].reject(port.error?.message || 'WebBT native host disconnected');
         delete commandPorts[reqId];
     }
@@ -1302,7 +1319,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
         nativeRequest('ping', {}, port).then(() => {
             console.log('Connected to server');
-        });
+        }).catch(() => {});
     }
 
     port.onDisconnect.addListener(async () => {
@@ -1311,34 +1328,41 @@ chrome.runtime.onConnect.addListener((port) => {
             return;
         }
 
-        const disconnects = [...portState.devices]
-            .map(gattId => gattDisconnect(port, null, gattId));
-        await Promise.allSettled(disconnects);
-        while (portState.scanCount > 0) {
-            await stopScanning(port, portState.scanNames.pop());
-        }
-        for (const value of Object.values(subscriptions)) {
-            value.delete(port);
-        }
-        removePortFromSubscriptionOrigins(port);
-        for (const pairingId of Object.keys(pairingPorts)) {
-            pairingPorts[pairingId].delete(port);
-            if (!pairingPorts[pairingId].size) {
-                delete pairingPorts[pairingId];
+        try {
+            const disconnects = [...portState.devices]
+                .map(gattId => gattDisconnect(port, null, gattId));
+            await Promise.allSettled(disconnects);
+            while (portState.scanCount > 0) {
+                try {
+                    await stopScanning(port, portState.scanNames.pop());
+                } catch (e) {
+                    console.error('Error stopping scan on disconnect:', e);
+                }
             }
-        }
-
-        // close the dedicated host process if nothing else is using it
-        if (port.sender.url != browser.runtime.getURL('options.html')) {
-            activePorts--;
-            if (!activePorts && nativePort) {
-                nativePort.disconnect();
-                nativePortOnDisconnect(nativePort);
+        } finally {
+            for (const value of Object.values(subscriptions)) {
+                value.delete(port);
             }
-        }
+            removePortFromSubscriptionOrigins(port);
+            for (const pairingId of Object.keys(pairingPorts)) {
+                pairingPorts[pairingId].delete(port);
+                if (!pairingPorts[pairingId].size) {
+                    delete pairingPorts[pairingId];
+                }
+            }
 
-        // this approximates the previous WeakMap usage for portsObjects
-        portsObjects.delete(port);
+            // close the dedicated host process if nothing else is using it
+            if (port.sender.url != browser.runtime.getURL('options.html')) {
+                activePorts--;
+                if (!activePorts && nativePort) {
+                    nativePort.disconnect();
+                    nativePortOnDisconnect(nativePort);
+                }
+            }
+
+            // this approximates the previous WeakMap usage for portsObjects
+            portsObjects.delete(port);
+        }
     });
 
     port.onMessage.addListener((request) => {
