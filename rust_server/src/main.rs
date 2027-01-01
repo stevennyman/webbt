@@ -58,7 +58,7 @@ fn get_device_semaphore(device_id: &str) -> Arc<Semaphore> {
         .clone()
 }
 
-async fn write_peripheral_info(peripheral: &btleplug::platform::Peripheral) -> anyhow::Result<()> {
+async fn write_peripheral_info(peripheral: &btleplug::platform::Peripheral, message_output: &mpsc::UnboundedSender<Value>) -> anyhow::Result<()> {
     let properties = peripheral
         .properties()
         .await?
@@ -82,11 +82,11 @@ async fn write_peripheral_info(peripheral: &btleplug::platform::Peripheral) -> a
         "gattId": peripheral.id().to_string(),
         // not used: class (class of device), advertisement_name, address_type
     });
-    let _ = write_message(&msg);
+    let _ = message_output.send(msg);
     Ok(())
 }
 
-async fn process_command(command: Value, central: &Adapter) {
+async fn process_command(command: Value, central: &Adapter, message_output: mpsc::UnboundedSender<Value>) {
     let mut response = Map::new();
     response.insert("_type".into(), "response".into());
     let cmd_id = command.get("_id").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -105,12 +105,12 @@ async fn process_command(command: Value, central: &Adapter) {
         if !is_pairing_response {
             let semaphore = get_device_semaphore(id);
             let _permit = semaphore.acquire().await.unwrap();
-            execute_command(&command, central).await
+            execute_command(&command, central, &message_output).await
         } else {
-            execute_command(&command, central).await
+            execute_command(&command, central, &message_output).await
         }
     } else {
-        execute_command(&command, central).await
+        execute_command(&command, central, &message_output).await
     };
 
     match result {
@@ -123,7 +123,7 @@ async fn process_command(command: Value, central: &Adapter) {
         }
     }
 
-    let _ = write_message(&response);
+    let _ = message_output.send(Value::Object(response));
 }
 
 async fn find_current_peripheral(
@@ -164,6 +164,7 @@ async fn find_peripheral_for_connection(
 async fn execute_command(
     command: &Value,
     central: &Adapter,
+    message_output: &mpsc::UnboundedSender<Value>,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     match command.get("cmd") {
         Some(Value::String(t)) => match t.as_str() {
@@ -183,7 +184,7 @@ async fn execute_command(
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("No address for connect command"))?;
                 let peripheral = find_peripheral_for_connection(central, device_id).await?;
-                start_pairing_notification_thread(peripheral.clone());
+                start_pairing_notification_thread(peripheral.clone(), message_output.clone());
                 if !peripheral.is_connected().await? {
                     peripheral.connect().await?;
                 }
@@ -281,7 +282,7 @@ async fn execute_command(
                 let p = peripheral_from_command_device_string(command, central).await?;
                 let characteristic =
                     characteristic_from_command_string(command, central, Some(&p)).await?;
-                start_notification_thread(p.clone());
+                start_notification_thread(p.clone(), message_output.clone());
                 p.subscribe(&characteristic).await?;
                 return Ok(json!(subscription_id_from_characteristic(
                     characteristic,
@@ -438,8 +439,8 @@ fn pairing_peripherals() -> &'static Mutex<HashMap<String, btleplug::platform::P
     PAIRING_PERIPHERALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn write_disconnect_event(device_id: &str) {
-    let _ = write_message(&json!({
+fn write_disconnect_event(device_id: &str, message_output: &mpsc::UnboundedSender<Value>) {
+    let _ = message_output.send(json!({
         "_type": "disconnectEvent",
         "device": device_id,
     }));
@@ -460,28 +461,28 @@ fn mark_device_disconnected(connected_devices: &Mutex<HashSet<String>>, device_i
     connected_devices.lock().unwrap().remove(device_id)
 }
 
-fn cleanup_disconnected_device(device_id: &str) {
+fn cleanup_disconnected_device(device_id: &str, message_output: &mpsc::UnboundedSender<Value>) {
     // Allow a fresh notification thread to be started on reconnect.
     notification_threads().lock().unwrap().remove(device_id);
-    close_pairings_for_peripheral(device_id);
+    close_pairings_for_peripheral(device_id, message_output);
 }
 
-fn forget_disconnected_device(connected_devices: &Mutex<HashSet<String>>, device_id: &str) -> bool {
+fn forget_disconnected_device(connected_devices: &Mutex<HashSet<String>>, device_id: &str, message_output: &mpsc::UnboundedSender<Value>) -> bool {
     let was_connected = mark_device_disconnected(connected_devices, device_id);
-    cleanup_disconnected_device(device_id);
+    cleanup_disconnected_device(device_id, message_output);
     was_connected
 }
 
-fn handle_all_devices_disconnected(connected_devices: &Mutex<HashSet<String>>) {
+fn handle_all_devices_disconnected(connected_devices: &Mutex<HashSet<String>>, message_output: &mpsc::UnboundedSender<Value>) {
     let device_ids = connected_devices
         .lock()
         .unwrap()
         .drain()
         .collect::<Vec<_>>();
     for device_id in device_ids {
-        write_disconnect_event(&device_id);
+        write_disconnect_event(&device_id, message_output);
         notification_threads().lock().unwrap().remove(&device_id);
-        close_pairings_for_peripheral(&device_id);
+        close_pairings_for_peripheral(&device_id, message_output);
     }
 }
 
@@ -489,6 +490,7 @@ async fn poll_connected_devices(
     central: &Adapter,
     connected_devices: &Mutex<HashSet<String>>,
     known_devices: &Mutex<HashSet<String>>,
+    message_output: &mpsc::UnboundedSender<Value>,
 ) {
     let Ok(peripherals) = central.peripherals().await else {
         return;
@@ -504,8 +506,8 @@ async fn poll_connected_devices(
         match peripheral.is_connected().await {
             Ok(true) => mark_device_connected(connected_devices, &device_id),
             Ok(false) => {
-                if forget_disconnected_device(connected_devices, &device_id) {
-                    write_disconnect_event(&device_id);
+                if forget_disconnected_device(connected_devices, &device_id, message_output) {
+                    write_disconnect_event(&device_id, message_output);
                 }
             }
             Err(_) => {}
@@ -530,7 +532,7 @@ async fn peripheral_from_pairing_id(
 // once a pairing request is resolved (PairingEvent::Outcome) or becomes moot
 // (the peripheral disconnected). No-ops harmlessly if the key isn't tracked
 // (e.g. close_pairing was already called for this id).
-fn close_pairing(key: &str) {
+fn close_pairing(key: &str, message_output: &mpsc::UnboundedSender<Value>) {
     let removed = pairing_peripherals().lock().unwrap().remove(key).is_some();
     if !removed {
         return;
@@ -541,13 +543,13 @@ fn close_pairing(key: &str) {
         "_type": "pairing_hideDialog",
         "pairingId": serde_json::from_str::<Value>(key).unwrap_or(Value::Null),
     });
-    let _ = write_message(&msg);
+    let _ = message_output.send(msg);
 }
 
 // Closes every pending pairing request that belongs to the given peripheral.
 // A peripheral disconnecting mid-pairing means whatever dialog the extension
 // is showing (or queuing) for it is no longer answerable.
-fn close_pairings_for_peripheral(peripheral_id: &str) {
+fn close_pairings_for_peripheral(peripheral_id: &str, message_output: &mpsc::UnboundedSender<Value>) {
     let keys: Vec<String> = {
         let map = pairing_peripherals().lock().unwrap();
         map.iter()
@@ -556,7 +558,7 @@ fn close_pairings_for_peripheral(peripheral_id: &str) {
             .collect()
     };
     for key in keys {
-        close_pairing(&key);
+        close_pairing(&key, message_output);
     }
 }
 
@@ -574,7 +576,7 @@ impl Drop for ThreadGuard {
 }
 
 // only has a purpose on Windows
-fn start_pairing_notification_thread(peripheral: btleplug::platform::Peripheral) {
+fn start_pairing_notification_thread(peripheral: btleplug::platform::Peripheral, message_output: mpsc::UnboundedSender<Value>) {
     let peripheral_id = peripheral.id().to_string();
     {
         let mut active_threads = pairing_notification_threads().lock().unwrap();
@@ -588,7 +590,7 @@ fn start_pairing_notification_thread(peripheral: btleplug::platform::Peripheral)
             peripheral_id: peripheral_id.clone(),
             active_threads: pairing_notification_threads(),
         };
-        if let Err(e) = pairing_notification_thread(peripheral).await {
+        if let Err(e) = pairing_notification_thread(peripheral, message_output).await {
             eprintln!(
                 "Pairing notification thread error for {}: {:?}",
                 peripheral_id, e
@@ -597,7 +599,7 @@ fn start_pairing_notification_thread(peripheral: btleplug::platform::Peripheral)
     });
 }
 
-fn start_notification_thread(peripheral: btleplug::platform::Peripheral) {
+fn start_notification_thread(peripheral: btleplug::platform::Peripheral, message_output: mpsc::UnboundedSender<Value>) {
     let peripheral_id = peripheral.id().to_string();
     {
         let mut active_threads = notification_threads().lock().unwrap();
@@ -611,7 +613,7 @@ fn start_notification_thread(peripheral: btleplug::platform::Peripheral) {
             peripheral_id: peripheral_id.clone(),
             active_threads: notification_threads(),
         };
-        if let Err(e) = notification_thread(peripheral).await {
+        if let Err(e) = notification_thread(peripheral, message_output).await {
             eprintln!("Notification thread error for {}: {:?}", peripheral_id, e);
         }
     });
@@ -692,7 +694,7 @@ async fn descriptor_from_command_string(
     Ok(descriptor)
 }
 
-async fn notification_thread(peripheral: btleplug::platform::Peripheral) -> Result<()> {
+async fn notification_thread(peripheral: btleplug::platform::Peripheral, message_output: mpsc::UnboundedSender<Value>) -> Result<()> {
     let mut notifications = peripheral.notifications().await?;
 
     while let Some(event) = notifications.next().await {
@@ -706,12 +708,12 @@ async fn notification_thread(peripheral: btleplug::platform::Peripheral) -> Resu
             "value": event.value
         });
 
-        let _ = write_message(&res);
+        let _ = message_output.send(res);
     }
     Ok(())
 }
 
-async fn pairing_notification_thread(peripheral: btleplug::platform::Peripheral) -> Result<()> {
+async fn pairing_notification_thread(peripheral: btleplug::platform::Peripheral, message_output: mpsc::UnboundedSender<Value>) -> Result<()> {
     let mut pairing_notifications = peripheral.pairing_requests().await?;
 
     while let Some(event) = pairing_notifications.next().await {
@@ -745,7 +747,7 @@ async fn pairing_notification_thread(peripheral: btleplug::platform::Peripheral)
                     "pin": pin, // null in some cases unlike C++ but should be fine
                 });
 
-                let _ = write_message(&res);
+                let _ = message_output.send(res);
             }
             // The ceremony has concluded one way or another (paired, rejected, canceled,
             // or timed out). This is the authoritative close signal for the dialog the
@@ -753,7 +755,7 @@ async fn pairing_notification_thread(peripheral: btleplug::platform::Peripheral)
             PairingEvent::Outcome { id, status } => {
                 let key = serde_json::to_value(id)?.to_string();
                 eprintln!("Pairing outcome for {}: {:?}", key, status);
-                close_pairing(&key);
+                close_pairing(&key, &message_output);
             }
         }
     }
@@ -765,6 +767,7 @@ async fn event_thread(
     central: Adapter,
     connected_devices: Arc<Mutex<HashSet<String>>>,
     known_devices: Arc<Mutex<HashSet<String>>>,
+    message_output: &mpsc::UnboundedSender<Value>,
 ) -> anyhow::Result<()> {
     let mut poll_timer = tokio::time::interval(std::time::Duration::from_secs(30));
 
@@ -772,7 +775,7 @@ async fn event_thread(
         tokio::select! {
             event = events.next() => {
                 let Some(event) = event else {
-                    handle_all_devices_disconnected(&connected_devices);
+                    handle_all_devices_disconnected(&connected_devices, message_output);
                     return Ok(());
                 };
 
@@ -787,7 +790,7 @@ async fn event_thread(
                         let Ok(peripheral) = central.peripheral(&id).await else {
                             continue;
                         };
-                        let _ = write_peripheral_info(&peripheral).await;
+                        let _ = write_peripheral_info(&peripheral, message_output).await;
                     }
                     CentralEvent::DeviceConnected(id) => {
                         let device_id = id.to_string();
@@ -796,18 +799,18 @@ async fn event_thread(
                     }
                     CentralEvent::DeviceDisconnected(id) => {
                         let device_id = id.to_string();
-                        if forget_disconnected_device(&connected_devices, &device_id) {
-                            write_disconnect_event(&device_id);
+                        if forget_disconnected_device(&connected_devices, &device_id, message_output) {
+                            write_disconnect_event(&device_id, message_output);
                         }
                     }
                     CentralEvent::StateUpdate(CentralState::PoweredOff) => {
-                        handle_all_devices_disconnected(&connected_devices);
+                        handle_all_devices_disconnected(&connected_devices, message_output);
                     }
                     CentralEvent::StateUpdate(_) => {}
                 }
             }
             _ = poll_timer.tick() => {
-                poll_connected_devices(&central, &connected_devices, &known_devices).await;
+                poll_connected_devices(&central, &connected_devices, &known_devices, message_output).await;
             }
         }
     }
@@ -822,8 +825,8 @@ async fn get_central(manager: &btleplug::platform::Manager) -> Option<Adapter> {
 // Native-messaging reads are synchronous. Keep them off Tokio's worker threads;
 // otherwise a blocked stdin read can starve the BlueZ event task (especially on
 // single-core Linux systems).
-fn start_message_reader()
--> mpsc::UnboundedReceiver<Result<Value, webextension_native_messaging::MessagingError>> {
+fn start_message_reader_native()
+-> mpsc::UnboundedReceiver<Result<Value, String>> {
     let (sender, receiver) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         loop {
@@ -834,7 +837,16 @@ fn start_message_reader()
                     }
                 }
                 Err(error) => {
-                    let _ = sender.send(Err(error));
+                    match error {
+                        // we need to exit immediately on an IO error which most likely signals that we're supposed to close
+                        // the browser will close us in 2 seconds but that is too slow for page reloads
+                        webextension_native_messaging::MessagingError::Io(_) => {
+                            break;
+                        }
+                        _ => {
+                            let _ = sender.send(Err(error.to_string()));
+                        }
+                    }
                     break;
                 }
             }
@@ -843,13 +855,7 @@ fn start_message_reader()
     receiver
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    eprintln!("WebBT Server version {}", env!("CARGO_PKG_VERSION"));
-    eprintln!();
-    eprintln!("Note: WebBT Server is normally launched automatically by your browser. Users should not run it manually as only one instance of WebBT Server can run at a time and this instance could prevent your browser from starting and communicating with WebBT Server.");
-    eprintln!();
-    eprintln!();
+async fn host_loop(message_input: mpsc::UnboundedReceiver<Result<Value, String>>, message_output: mpsc::UnboundedSender<Value>) -> anyhow::Result<()> {
     let instance = SingleInstance::new("BLEServer")
         .context("Could not initialize the WebBT Server instance lock")?;
     if !instance.is_single() {
@@ -864,7 +870,7 @@ async fn main() -> anyhow::Result<()> {
         let msg = json!({"_type": "Error_Fatal", "apiVersion": API_VERSION, "serverName": "rust-server", "serverVersion": env!("CARGO_PKG_VERSION"), "message":
         "WebBT Server native host: Refusing to start. Only one instance of WebBT Server is allowed at a time. Your browser may have already started WebBT Server. Only one browser/profile can use WebBT Server at a time."});
 
-        let _ = write_message(&msg);
+        let _ = message_output.send(msg);
 
         eprintln!();
         eprintln!();
@@ -883,6 +889,7 @@ async fn main() -> anyhow::Result<()> {
     // Keep looking for an adapter if none was present at startup. This also
     // recreates the event stream after a BlueZ/D-Bus restart.
     let central_for_events = central.clone();
+    let output_for_events = message_output.clone();
     tokio::spawn(async move {
         let connected_devices = Arc::new(Mutex::new(HashSet::new()));
         let known_devices = Arc::new(Mutex::new(HashSet::new()));
@@ -910,6 +917,7 @@ async fn main() -> anyhow::Result<()> {
                         adapter.clone(),
                         connected_devices.clone(),
                         known_devices.clone(),
+                        &output_for_events,
                     )
                     .await
                     {
@@ -928,9 +936,9 @@ async fn main() -> anyhow::Result<()> {
 
     let msg = json!({"_type": "Start", "apiVersion": API_VERSION, "serverName": "rust-server", "serverVersion": env!("CARGO_PKG_VERSION")});
 
-    let _ = write_message(&msg);
+    let _ = message_output.send(msg);
 
-    let mut messages = start_message_reader();
+    let mut messages = message_input;
     while let Some(message_result) = messages.recv().await {
         match message_result {
             Ok(message) => {
@@ -942,7 +950,7 @@ async fn main() -> anyhow::Result<()> {
                     let cmd_id = message.get("_id").and_then(|v| v.as_i64()).unwrap_or(-1);
                     response.insert("_id".into(), cmd_id.into());
                     response.insert("result".into(), json!(avail));
-                    let _ = write_message(&response);
+                    let _ = message_output.send(Value::Object(response));
                     continue;
                 }
 
@@ -951,8 +959,9 @@ async fn main() -> anyhow::Result<()> {
                 if let Some(c) = current_adapter {
                     if matches!(c.adapter_state().await, Ok(state) if state != CentralState::PoweredOff)
                     {
+                        let output_for_cmd = message_output.clone();
                         tokio::spawn(async move {
-                            process_command(message, &c).await;
+                            process_command(message, &c, output_for_cmd).await;
                         });
                     } else {
                         let mut response = Map::new();
@@ -964,7 +973,7 @@ async fn main() -> anyhow::Result<()> {
                             "error".into(),
                             Value::String("No Bluetooth adapter available or Bluetooth is turned off in your system settings.".into()),
                         );
-                        let _ = write_message(&response);
+                        let _ = message_output.send(Value::Object(response));
                     }
                 } else {
                     let mut response = Map::new();
@@ -976,27 +985,38 @@ async fn main() -> anyhow::Result<()> {
                         "error".into(),
                         Value::String("No Bluetooth adapter available or Bluetooth is turned off in your system settings.".into()),
                     );
-                    let _ = write_message(&response);
+                    let _ = message_output.send(Value::Object(response));
                 }
             }
             Err(e) => {
-                match e {
-                    // we need to exit immediately on an IO error which most likely signals that we're supposed to close
-                    // the browser will close us in 2 seconds but that is too slow for page reloads
-                    webextension_native_messaging::MessagingError::Io(_) => {
-                        break;
-                    }
-                    _ => {
-                        let error_msg = json!({
-                            "_type": "error",
-                            "error": e.to_string()
-                        });
-                        let _ = write_message(&error_msg);
-                    }
-                }
+                let error_msg = json!({
+                    "_type": "error",
+                    "error": e
+                });
+                let _ = message_output.send(error_msg);
             }
         }
     }
 
     Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    eprintln!("WebBT Server version {}", env!("CARGO_PKG_VERSION"));
+    eprintln!();
+    eprintln!("Note: WebBT Server is normally launched automatically by your browser. Users should not run it manually as only one instance of WebBT Server can run at a time and this instance could prevent your browser from starting and communicating with WebBT Server.");
+    eprintln!();
+    eprintln!();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    std::thread::spawn(move || {
+        while let Some(msg) = rx.blocking_recv() {
+            if write_message(&msg).is_err() {
+                eprintln!("Write error");
+            }
+        }
+    });
+
+    host_loop(start_message_reader_native(),tx).await
 }
